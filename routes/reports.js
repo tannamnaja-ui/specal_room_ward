@@ -263,7 +263,9 @@ router.get('/total-revenue', authCheck, async (req, res) => {
 
 // 6) สรุประยะเวลารอคอยการจองห้องพิเศษ — นับราย AN ตั้งแต่ "จอง" (waiting_list.request_date) จนได้ "เข้าห้อง" จริง
 // (ครั้งแรกที่ AN นั้นถูกย้ายเข้าเตียงพิเศษจริง จากประวัติการย้ายเตียง iptbedmove ไม่ใช่แค่เวลาที่พยาบาลบันทึกจองในแอป)
-// หมายเหตุ: waiting_list.an ต้องมีข้อมูล (กรอก/ค้นหา AN ไว้ตอนเพิ่มคิว) ถึงจะจับคู่กับ iptbedmove ได้
+// หมายเหตุ: ตอนเพิ่มคิวรอ มักยังไม่มี AN (คนไข้ยังไม่ได้รับไว้เป็นผู้ป่วยใน) และตอน "จัดห้องให้" จากคิว (confirm)
+// ก็ไม่เคยย้อนไปบันทึก AN กลับเข้า waiting_list เลย ทำให้ waiting_list.an มักเป็นค่าว่างตลอดแม้คนไข้ได้ห้องแล้วจริง —
+// จึง fallback ไปหา AN จาก HN เอง (เลือกการรับไว้ครั้งแรกที่เกิดขึ้นตั้งแต่วันที่เข้าคิวเป็นต้นไป) เมื่อ waiting_list.an ว่าง
 router.get('/waiting-duration', authCheck, async (req, res) => {
   const cfg = loadSettings();
   try {
@@ -273,10 +275,17 @@ router.get('/waiting-duration', authCheck, async (req, res) => {
     let where = dateRangeClause('wl.request_date', from, to, params);
     where += wardClause('w.ward', ward, params);
     const rows = await query(`
-      SELECT wl.an, wl.hn, wl.patient_name, wl.ward, wl.roomtype_name,
+      SELECT COALESCE(NULLIF(wl.an, ''), ra.an) as an, wl.hn, wl.patient_name, wl.ward, wl.roomtype_name,
              wl.request_date, m.first_move_at as got_room_at, m.bedno as room_number, w.name as room_ward_name,
              EXTRACT(EPOCH FROM (m.first_move_at - wl.request_date)) as wait_seconds
       FROM waiting_list wl
+      LEFT JOIN LATERAL (
+        SELECT i.an
+        FROM ipt i
+        WHERE i.hn = wl.hn AND i.regdate >= wl.request_date
+        ORDER BY i.regdate ASC
+        LIMIT 1
+      ) ra ON wl.an IS NULL OR wl.an = ''
       JOIN (
         SELECT i.an, MIN(i.movedate + i.movetime) as first_move_at,
                (ARRAY_AGG(i.nbedno ORDER BY i.movedate, i.movetime))[1] as bedno,
@@ -286,10 +295,10 @@ router.get('/waiting-duration', authCheck, async (req, res) => {
         JOIN bedtype bt ON bt.bedtype = bn.bedtype
         WHERE bt.hos_guid = 'Y'
         GROUP BY i.an
-      ) m ON m.an = wl.an
+      ) m ON m.an = COALESCE(NULLIF(wl.an, ''), ra.an)
       LEFT JOIN roomno rn ON rn.roomno = m.roomno
       LEFT JOIN ward w ON w.ward = rn.ward
-      WHERE wl.an IS NOT NULL AND wl.an <> '' ${where}
+      WHERE COALESCE(NULLIF(wl.an, ''), ra.an) IS NOT NULL ${where}
       ORDER BY wl.request_date DESC
     `, params, cfg);
     res.json({ success: true, rows });
