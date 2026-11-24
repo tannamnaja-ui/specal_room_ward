@@ -1547,7 +1547,24 @@ async function loadAllQueue() {
       status: 'reserved', priority_type: b.priority_type || '-'
     }));
 
-    allQueueList = [...waitItems, ...reservedItems]
+    const occupiedItems = (data.occupied || []).map(b => ({
+      _type: 'occupied', id: b.id,
+      hn: b.hn, an: b.an, patient_name: b.patient_name,
+      ward: b.ipt_ward_name || b.booked_ward || '-',
+      room_number: b.room_number,
+      type_name: b.type_name || '-',
+      type_name_2: '-',
+      type_name_3: '-',
+      rights_type: b.rights_type,
+      date: b.actual_check_in || b.check_in_date,
+      check_in_date: b.check_in_date,
+      rr_est_adm_date: null,
+      notes: b.notes,
+      created_by_name: b.created_by_name,
+      status: 'occupied', priority_type: b.priority_type || '-'
+    }));
+
+    allQueueList = [...waitItems, ...reservedItems, ...occupiedItems]
       .sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
 
     populateAllQueueWardDropdown(allQueueList);
@@ -1622,7 +1639,8 @@ function renderAllQueue(list) {
   }
   const statusChip = {
     waiting:  '<span class="status-chip chip-waiting">⏳ ยังไม่ได้ห้อง</span>',
-    reserved: '<span class="status-chip chip-reserved">✅ ได้ห้องแล้ว รอเข้าพัก</span>'
+    reserved: '<span class="status-chip chip-reserved">✅ ได้ห้องแล้ว รอเข้าพัก</span>',
+    occupied: '<span class="status-chip chip-occupied">🏨 เข้าพักแล้ว</span>'
   };
   const th = s => `<th style="padding:10px 12px;text-align:left;border-bottom:1px solid #E0E0E0;white-space:nowrap">${s}</th>`;
   wrap.innerHTML = `

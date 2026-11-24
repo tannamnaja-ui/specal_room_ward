@@ -234,6 +234,7 @@ const SQL_AVAILABLE_BEDS = `
   FROM bedno b
   JOIN roomno r ON b.roomno = r.roomno
   JOIN roomtype rt ON rt.roomtype = r.roomtype
+  JOIN bedtype bt ON bt.bedtype = b.bedtype
   JOIN ward w ON r.ward = w.ward
   LEFT JOIN (
     SELECT bedno, d.an, ipt.regdate, ipt.dchdate
@@ -244,6 +245,7 @@ const SQL_AVAILABLE_BEDS = `
   WHERE b.bed_status_type_id = 1
     AND r.name NOT LIKE '%รอรับ%'
     AND rt.hos_guid = 'Y'
+    AND bt.hos_guid = 'Y'
     AND w.ward_active = 'Y'
     AND tmp.an IS NULL
   GROUP BY b.bedno, r.ward
@@ -256,9 +258,11 @@ const SQL_ALL_BEDS = `
   LEFT OUTER JOIN roomno r ON r.roomno = b.roomno
   LEFT OUTER JOIN ward w ON w.ward = r.ward
   LEFT OUTER JOIN roomtype rt ON rt.roomtype = r.roomtype
+  JOIN bedtype bt ON bt.bedtype = b.bedtype
   LEFT OUTER JOIN nondrugitems nd ON nd.icode = b.room_charge_icode
   LEFT OUTER JOIN bed_status_type bst ON bst.bed_status_type_id = b.bed_status_type_id
   WHERE rt.hos_guid = 'Y'
+    AND bt.hos_guid = 'Y'
     AND w.ward_active = 'Y'
     AND b.bed_status_type_id <> 3
   ORDER BY w.name, rt.name, b.bedno

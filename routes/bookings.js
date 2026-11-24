@@ -244,6 +244,7 @@ router.get('/occupants', authCheck, async (req, res) => {
       FROM bedno b
       LEFT OUTER JOIN roomno r ON b.roomno = r.roomno
       LEFT OUTER JOIN roomtype rt ON rt.roomtype = r.roomtype
+      JOIN bedtype bt ON bt.bedtype = b.bedtype
       LEFT OUTER JOIN ward w ON r.ward = w.ward
       LEFT JOIN (
         SELECT bedno, d.an, ipt.regdate, ipt.dchdate
@@ -258,6 +259,7 @@ router.get('/occupants', authCheck, async (req, res) => {
       WHERE b.bed_status_type_id = 1
         AND r.name NOT LIKE '%รอรับ%'
         AND rt.hos_guid = 'Y'
+        AND bt.hos_guid = 'Y'
         AND w.ward_active = 'Y'
         AND tmp.an IS NOT NULL
         AND (
@@ -395,6 +397,7 @@ router.get('/his-rooms', authCheck, async (req, res) => {
       SELECT r.roomno, r.name
       FROM roomno r
       JOIN bedno b ON b.roomno = r.roomno
+      JOIN bedtype bt ON bt.bedtype = b.bedtype
       LEFT JOIN (
         SELECT bedno FROM iptadm d
         JOIN ipt ON d.an = ipt.an
@@ -404,6 +407,7 @@ router.get('/his-rooms', authCheck, async (req, res) => {
       WHERE r.ward = $1
         AND r.roomtype = $2
         AND b.bed_status_type_id = 1
+        AND bt.hos_guid = 'Y'
         AND r.name NOT LIKE '%รอรับ%'
         AND occ.bedno IS NULL
         AND bk.id IS NULL
@@ -428,6 +432,7 @@ router.get('/his-beds', authCheck, async (req, res) => {
     if (ward)   { params.push(ward);   conditions.push(`r.ward = $${params.length}`); }
     params.push(roomtype); conditions.push(`r.roomtype = $${params.length}`);
     conditions.push(`b.bed_status_type_id = 1`);
+    conditions.push(`bt.hos_guid = 'Y'`);
     conditions.push(`r.name NOT LIKE '%รอรับ%'`);
     conditions.push(`occ.bedno IS NULL`);
     conditions.push(`bk.id IS NULL`);
@@ -436,6 +441,7 @@ router.get('/his-beds', authCheck, async (req, res) => {
       SELECT b.bedno, nd.price
       FROM bedno b
       JOIN roomno r ON b.roomno = r.roomno
+      JOIN bedtype bt ON bt.bedtype = b.bedtype
       LEFT JOIN nondrugitems nd ON nd.icode = b.room_charge_icode
       LEFT JOIN (
         SELECT bedno FROM iptadm d
@@ -666,7 +672,7 @@ router.get('/allqueue', authCheck, async (req, res) => {
     ? `est_adm_date::text`
     : `DATE_FORMAT(est_adm_date, '%Y-%m-%d')`;
   try {
-    const [waitRows, bkRows] = await Promise.all([
+    const [waitRows, bkRows, occRows] = await Promise.all([
       query(`
         SELECT w.id, w.hn, w.an, w.patient_name,
                w.ward AS booked_ward, w.rights_type, w.request_date,
@@ -706,9 +712,25 @@ router.get('/allqueue', authCheck, async (req, res) => {
         LEFT JOIN officer off ON off.officer_login_name = b.created_by
         WHERE b.status = 'reserved'
         ORDER BY b.check_in_date ASC
+      `, [], cfg),
+      // คนไข้ที่ยืนยันเข้าห้องแล้ว (status = 'occupied') — ต้องยังหาตัวเจอในหน้านี้ได้ ไม่ใช่หายไปทันทีที่เช็คอิน
+      query(`
+        SELECT b.id, b.hn, b.an, b.patient_name,
+               b.ward AS booked_ward, b.room_number, b.rights_type,
+               b.check_in_date, b.check_out_date, b.actual_check_in, b.notes, b.priority_type,
+               rt.type_name,
+               wd.name AS ipt_ward_name,
+               b.created_by, COALESCE(off.officer_name, b.created_by) AS created_by_name
+        FROM bookings b
+        LEFT JOIN room_types rt ON rt.id = b.room_type_id
+        LEFT JOIN ipt i ON i.an = b.an AND i.dchdate IS NULL
+        LEFT JOIN ward wd ON wd.ward = i.ward
+        LEFT JOIN officer off ON off.officer_login_name = b.created_by
+        WHERE b.status = 'occupied'
+        ORDER BY b.actual_check_in DESC
       `, [], cfg)
     ]);
-    res.json({ success: true, waiting: waitRows, reserved: bkRows });
+    res.json({ success: true, waiting: waitRows, reserved: bkRows, occupied: occRows });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }
