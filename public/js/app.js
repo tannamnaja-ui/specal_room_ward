@@ -2450,6 +2450,9 @@ async function saveEditBed() {
     isolation_start_date: document.getElementById('ebIsolationStartDate').value || null,
     isolation_end_date:   document.getElementById('ebIsolationEndDate').value || null
   };
+  if (Number(payload.bed_status_type_id) === 4 && !payload.repair_start_date) {
+    return toast('กรุณาระบุวันที่-เวลาเริ่มซ่อม ก่อนบันทึกสถานะซ่อมแซม', 'warning');
+  }
   try {
     const res = await fetchWithTimeout(`/api/rooms/bed-detail/${encodeURIComponent(bedno)}`, {
       method: 'PATCH',
@@ -2511,26 +2514,65 @@ async function loadBedHistory() {
       <table style="width:100%;border-collapse:collapse;font-size:13px">
         <thead>
           <tr style="background:#F5F7FA;color:#546E7A;font-size:12px;font-weight:700">
-            ${th('เตียง')}${th('ห้อง / Ward')}${th('สถานะ')}${th('วันที่-เวลาเริ่ม')}${th('วันที่-เวลาเสร็จ')}${th('ระยะเวลา')}
+            ${th('เตียง')}${th('ห้อง / Ward')}${th('สถานะ')}${th('วันที่-เวลาเริ่ม')}${th('วันที่-เวลาเสร็จ')}${th('ระยะเวลา')}${th('')}
           </tr>
         </thead>
         <tbody>
           ${list.map((h, i) => {
             const chipClass = h.status_type_id === 4 ? 'chip-waiting' : 'chip-cancelled';
             const icon = h.status_type_id === 4 ? '🟠' : '🟣';
-            return `<tr style="background:${i%2===0?'#fff':'#FAFAFA'};border-bottom:1px solid #F0F0F0">
+            return `<tr id="bhRow-${h.id}" style="background:${i%2===0?'#fff':'#FAFAFA'};border-bottom:1px solid #F0F0F0">
               <td style="padding:8px 10px;font-weight:700;color:var(--primary)">${escHtml(h.bedno||'-')}</td>
               <td style="padding:8px 10px">${escHtml(h.room_name||'-')} ${h.ward_name ? '/ ' + escHtml(h.ward_name) : ''}</td>
               <td style="padding:8px 10px"><span class="status-chip ${chipClass}">${icon} ${escHtml(h.status_name||'-')}</span></td>
-              <td style="padding:8px 10px;white-space:nowrap">${fmtDT(h.start_date)}</td>
-              <td style="padding:8px 10px;white-space:nowrap">${h.end_date ? fmtDT(h.end_date) : '<span style="color:#F57F17;font-weight:600">ยังไม่เสร็จ</span>'}</td>
-              <td style="padding:8px 10px;white-space:nowrap;font-weight:600">${formatDuration(h.start_date, h.end_date)}</td>
+              <td class="bh-start-cell" data-start="${h.start_date||''}" style="padding:8px 10px;white-space:nowrap">${fmtDT(h.start_date)}</td>
+              <td class="bh-end-cell" data-end="${h.end_date||''}" style="padding:8px 10px;white-space:nowrap">${h.end_date ? fmtDT(h.end_date) : '<span style="color:#F57F17;font-weight:600">ยังไม่เสร็จ</span>'}</td>
+              <td class="bh-duration-cell" style="padding:8px 10px;white-space:nowrap;font-weight:600">${formatDuration(h.start_date, h.end_date)}</td>
+              <td class="bh-actions-cell" style="padding:8px 10px;white-space:nowrap;text-align:center">
+                <button class="btn btn-secondary btn-sm" style="font-size:12px;padding:4px 8px" onclick="editBedHistoryRow(${h.id})">✏️ แก้ไข</button>
+              </td>
             </tr>`;
           }).join('')}
         </tbody>
       </table>`;
   } catch (e) {
     content.innerHTML = `<div class="alert alert-error">❌ ไม่สามารถโหลดข้อมูลได้</div>`;
+  }
+}
+
+// เปิดโหมดแก้ไขวันที่-เวลาของประวัติซ่อมแซม/แยกโรค 1 แถว (เปลี่ยนเซลล์วันที่ให้เป็น input แทน)
+function editBedHistoryRow(id) {
+  const row = document.getElementById(`bhRow-${id}`);
+  if (!row) return;
+  const startCell = row.querySelector('.bh-start-cell');
+  const endCell   = row.querySelector('.bh-end-cell');
+  const s = toDateInputValue(startCell.dataset.start);
+  const e = toDateInputValue(endCell.dataset.end);
+  startCell.innerHTML = `<input type="datetime-local" id="bhStart-${id}" value="${s}" style="font-size:12px;padding:4px;width:170px">`;
+  endCell.innerHTML   = `<input type="datetime-local" id="bhEnd-${id}" value="${e}" style="font-size:12px;padding:4px;width:170px">`;
+  row.querySelector('.bh-actions-cell').innerHTML = `
+    <button class="btn btn-success btn-sm" style="font-size:12px;padding:4px 8px" onclick="saveBedHistoryRow(${id})">บันทึก</button>
+    <button class="btn btn-secondary btn-sm" style="font-size:12px;padding:4px 8px" onclick="loadBedHistory()">ยกเลิก</button>`;
+}
+
+async function saveBedHistoryRow(id) {
+  const startVal = document.getElementById(`bhStart-${id}`).value;
+  const endVal   = document.getElementById(`bhEnd-${id}`).value;
+  if (!startVal) return toast('กรุณาระบุวันที่-เวลาเริ่ม', 'warning');
+  if (endVal && endVal < startVal) return toast('วันที่-เวลาเสร็จ ต้องไม่ก่อนวันที่-เวลาเริ่ม', 'warning');
+  try {
+    const res = await fetchWithTimeout(`/api/rooms/bed-status-history/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start_date: startVal, end_date: endVal || null })
+    });
+    const data = await res.json();
+    if (!data.success) throw new Error(data.message);
+    toast('แก้ไขประวัติเรียบร้อย', 'success');
+    loadBedHistory();
+    loadManageRooms();
+  } catch (e) {
+    toast('บันทึกไม่สำเร็จ: ' + e.message, 'error');
   }
 }
 
@@ -2592,9 +2634,21 @@ const REPORTS_CONFIG = {
   },
   'waiting-duration': {
     icon: '⏳', title: 'สรุประยะเวลารอคอยการจองห้องพิเศษ',
-    desc: 'นับราย AN ตั้งแต่เข้าคิวจอง จนได้เข้าห้องพิเศษจริง',
+    desc: 'นับราย AN ตั้งแต่เข้าคิวจอง จนได้เข้าห้องพิเศษจริง (รวมรายที่ยังรออยู่)',
     endpoint: '/api/reports/waiting-duration', render: renderWaitingDurationReport,
-    note: 'นับได้เฉพาะรายการที่มี AN กรอกไว้ในคิวรอ และ AN นั้นเคยถูกย้ายเข้าห้องพิเศษจริงแล้ว (จากประวัติการย้ายเตียง)'
+    note: 'AN จะถูกจับคู่จาก HN อัตโนมัติถ้าคิวยังไม่ได้กรอก AN ไว้ — รายที่ยัง Admit เตียงสามัญอยู่ระหว่างรอย้ายเข้าเตียงพิเศษจะแสดงเป็น "ยังรออยู่" พร้อมระยะเวลาที่นับถึงปัจจุบัน'
+  },
+  'daily-booking-rate': {
+    icon: '📆', title: 'สรุปยอดการจองรายวัน/เดือน',
+    desc: 'จำนวนคนไข้ที่จองในแต่ละวัน เทียบกับจำนวนที่ได้ห้องแล้ว/ยังไม่ได้ห้อง และอัตราได้ห้อง',
+    endpoint: '/api/reports/daily-booking-rate', render: renderDailyBookingRateReport,
+    note: 'เลือกช่วงวันที่เพื่อดูรายวัน — ถ้าไม่เลือกช่วงวันที่จะสรุปเป็นรายเดือนแทน'
+  },
+  'roomtype-popularity': {
+    icon: '🏆', title: 'สรุปประเภทห้องที่มีการจองมากที่สุด',
+    desc: 'จัดอันดับประเภทห้องพิเศษตามจำนวนครั้งที่ถูกใช้งานจริง พร้อมราคาเฉลี่ย',
+    endpoint: '/api/reports/roomtype-popularity', render: renderRoomtypePopularityReport,
+    note: 'นับจากประวัติการย้ายเข้าเตียงพิเศษจริง (iptbedmove) ไม่ใช่แค่ความต้องการที่กรอกไว้ตอนจอง'
   },
   'rights-summary': {
     icon: '🪪', title: 'สรุปจำนวนจ่ายห้องของแต่ละกลุ่มสิทธิ',
@@ -3234,22 +3288,94 @@ function renderWaitingDurationReport(data) {
   const rows = data.rows || [];
   if (rows.length === 0) return `<div class="empty-state"><div class="empty-icon">📋</div><p>ไม่พบข้อมูลในช่วงที่เลือก</p></div>`;
   const fmtDT = v => v ? new Date(v).toLocaleString('th-TH', { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' }) : '-';
-  const bodyRows = rows.map((r, i) => `
+  let gotCount = 0;
+  const bodyRows = rows.map((r, i) => {
+    const gotRoom = !!r.got_room_at;
+    if (gotRoom) gotCount++;
+    const statusChip = gotRoom
+      ? '<span class="status-chip chip-reserved">✅ ได้ห้องแล้ว</span>'
+      : (r.currently_admitted
+          ? `<span class="status-chip chip-waiting">🛏️ ยังรออยู่ (Admit ${escHtml(r.current_ward_name||'เตียงสามัญ')})</span>`
+          : '<span class="status-chip chip-waiting">⏳ ยังรออยู่</span>');
+    return `
     <tr style="background:${i%2===0?'#fff':'#FAFAFA'};border-bottom:1px solid #F0F0F0">
       <td style="padding:8px 10px;font-weight:600;color:var(--primary)">${escHtml(r.an||'-')}</td>
       <td style="padding:8px 10px">${escHtml(r.hn||'-')}</td>
       <td style="padding:8px 10px">${escHtml(r.patient_name||'-')}</td>
       <td style="padding:8px 10px">${escHtml(r.room_number||'-')} ${r.room_ward_name ? '/ ' + escHtml(r.room_ward_name) : ''}</td>
       <td style="padding:8px 10px;white-space:nowrap">${fmtDT(r.request_date)}</td>
-      <td style="padding:8px 10px;white-space:nowrap">${fmtDT(r.got_room_at)}</td>
+      <td style="padding:8px 10px;white-space:nowrap">${r.planned_check_in_date ? fmtDT(r.planned_check_in_date) : '-'}</td>
+      <td style="padding:8px 10px;white-space:nowrap">${gotRoom ? fmtDT(r.got_room_at) : '-'}</td>
       <td style="padding:8px 10px;white-space:nowrap;font-weight:600">${formatDuration(r.request_date, r.got_room_at)}</td>
-    </tr>`).join('');
+      <td style="padding:8px 10px;white-space:nowrap">${statusChip}</td>
+    </tr>`;
+  }).join('');
   return `
-    <div style="margin-bottom:14px;font-size:13px;color:#546E7A">พบ <b>${rows.length}</b> AN</div>
+    <div style="margin-bottom:14px;font-size:13px;color:#546E7A">พบ <b>${rows.length}</b> AN — ได้ห้องแล้ว <b>${gotCount}</b> ราย / ยังรออยู่ <b>${rows.length - gotCount}</b> ราย</div>
     <div style="overflow-x:auto">
     <table style="width:100%;border-collapse:collapse;font-size:13px">
       <thead><tr style="background:#F5F7FA;color:#546E7A;font-size:12px;font-weight:700">
-        ${reportTh('AN')}${reportTh('HN')}${reportTh('ชื่อ-สกุล')}${reportTh('ห้องที่ได้ / Ward')}${reportTh('วันที่เข้าคิว')}${reportTh('วันที่ได้เข้าห้อง')}${reportTh('ระยะเวลารอ')}
+        ${reportTh('AN')}${reportTh('HN')}${reportTh('ชื่อ-สกุล')}${reportTh('ห้องที่ได้ / Ward')}${reportTh('วันที่เข้าคิว')}${reportTh('วันที่เข้าพัก (ที่ลงไว้ตอนจอง)')}${reportTh('วันที่ได้เข้าห้อง')}${reportTh('ระยะเวลารอ')}${reportTh('สถานะ')}
+      </tr></thead>
+      <tbody>${bodyRows}</tbody>
+    </table>
+    </div>`;
+}
+
+// สรุปยอดการจองรายวัน/เดือน — จำนวนที่จอง เทียบกับได้ห้องแล้ว/ยังรออยู่ และอัตราได้ห้อง
+function renderDailyBookingRateReport(data) {
+  const rows = data.rows || [];
+  if (rows.length === 0) return `<div class="empty-state"><div class="empty-icon">📋</div><p>ไม่พบข้อมูลในช่วงที่เลือก</p></div>`;
+  const label = data.groupedByDay ? 'วันที่' : 'เดือน';
+  let totalReq = 0, totalGot = 0, totalWaiting = 0;
+  const bodyRows = rows.map((r, i) => {
+    totalReq += (+r.total_requests || 0);
+    totalGot += (+r.got_room_count || 0);
+    totalWaiting += (+r.still_waiting_count || 0);
+    const rate = +r.got_room_rate_pct || 0;
+    return `<tr style="background:${i%2===0?'#fff':'#FAFAFA'};border-bottom:1px solid #F0F0F0">
+      <td style="padding:8px 10px;font-weight:600">${escHtml(r.day||'-')}</td>
+      <td style="padding:8px 10px;text-align:right">${(+r.total_requests||0).toLocaleString('th-TH')}</td>
+      <td style="padding:8px 10px;text-align:right;color:#2E7D32;font-weight:600">${(+r.got_room_count||0).toLocaleString('th-TH')}</td>
+      <td style="padding:8px 10px;text-align:right;color:#F57F17;font-weight:600">${(+r.still_waiting_count||0).toLocaleString('th-TH')}</td>
+      <td style="padding:8px 10px;text-align:right;font-weight:700">${rate.toLocaleString('th-TH')}%</td>
+    </tr>`;
+  }).join('');
+  const totalRate = totalReq > 0 ? Math.round((totalGot / totalReq) * 1000) / 10 : 0;
+  return `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="background:#F5F7FA;color:#546E7A;font-size:12px;font-weight:700">
+        ${reportTh(label)}<th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">จำนวนที่จอง</th><th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">ได้ห้องแล้ว</th><th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">ยังไม่ได้ห้อง</th><th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">อัตราได้ห้อง</th>
+      </tr></thead>
+      <tbody>${bodyRows}</tbody>
+      <tfoot><tr style="background:#F5F7FA;font-weight:700">
+        <td style="padding:8px 10px">รวมทั้งหมด</td>
+        <td style="padding:8px 10px;text-align:right">${totalReq.toLocaleString('th-TH')}</td>
+        <td style="padding:8px 10px;text-align:right;color:#2E7D32">${totalGot.toLocaleString('th-TH')}</td>
+        <td style="padding:8px 10px;text-align:right;color:#F57F17">${totalWaiting.toLocaleString('th-TH')}</td>
+        <td style="padding:8px 10px;text-align:right">${totalRate.toLocaleString('th-TH')}%</td>
+      </tr></tfoot>
+    </table>
+    </div>`;
+}
+
+// สรุปประเภทห้องที่มีการใช้งานจริงมากที่สุด เรียงจากมากไปน้อย พร้อมราคาเฉลี่ย
+function renderRoomtypePopularityReport(data) {
+  const rows = data.rows || [];
+  if (rows.length === 0) return `<div class="empty-state"><div class="empty-icon">📋</div><p>ไม่พบข้อมูลในช่วงที่เลือก</p></div>`;
+  const bodyRows = rows.map((r, i) => `
+    <tr style="background:${i%2===0?'#fff':'#FAFAFA'};border-bottom:1px solid #F0F0F0">
+      <td style="padding:8px 10px;color:#90A4AE;font-weight:700">${i+1}</td>
+      <td style="padding:8px 10px;font-weight:600">${escHtml(r.roomtype_name||r.roomtype||'-')}</td>
+      <td style="padding:8px 10px;text-align:right;font-weight:700;color:var(--primary)">${(+r.bookings_count||0).toLocaleString('th-TH')}</td>
+      <td style="padding:8px 10px;text-align:right">${fmtBaht(r.avg_price)}</td>
+    </tr>`).join('');
+  return `
+    <div style="overflow-x:auto">
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="background:#F5F7FA;color:#546E7A;font-size:12px;font-weight:700">
+        ${reportTh('#')}${reportTh('ประเภทห้อง')}<th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">จำนวนครั้งที่ใช้งาน</th><th style="padding:10px 12px;text-align:right;border-bottom:1px solid #E0E0E0">ราคาเฉลี่ย</th>
       </tr></thead>
       <tbody>${bodyRows}</tbody>
     </table>

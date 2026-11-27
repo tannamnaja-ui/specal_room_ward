@@ -372,6 +372,10 @@ router.patch('/bed-detail/:bedno', authCheck, async (req, res) => {
     repair_start_date, repair_end_date,
     isolation_start_date, isolation_end_date
   } = req.body;
+  const statusIdNum = bed_status_type_id ? Number(bed_status_type_id) : null;
+  if (statusIdNum === 4 && !repair_start_date) {
+    return res.status(400).json({ success: false, message: 'กรุณาระบุวันที่-เวลาเริ่มซ่อม ก่อนบันทึกสถานะซ่อมแซม' });
+  }
   try {
     await ensureTables(cfg);
     await query(
@@ -392,7 +396,6 @@ router.patch('/bed-detail/:bedno', authCheck, async (req, res) => {
       cfg
     );
 
-    const statusIdNum = bed_status_type_id ? Number(bed_status_type_id) : null;
     if (statusIdNum === 4) {
       await upsertBedStatusHistory(cfg, req.params.bedno, 4, 'ซ่อมแซม', repair_start_date || null, repair_end_date || null);
     } else if (statusIdNum === 5) {
@@ -401,6 +404,42 @@ router.patch('/bed-detail/:bedno', authCheck, async (req, res) => {
 
     req.io.emit('room_updated');
     res.json({ success: true, message: 'บันทึกข้อมูลเตียงเรียบร้อย' });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// PATCH /api/rooms/bed-status-history/:id - แก้ไขวันที่เริ่ม/วันที่เสร็จของประวัติซ่อมแซม/แยกโรค 1 แถว
+router.patch('/bed-status-history/:id', authCheck, async (req, res) => {
+  const cfg = loadSettings();
+  const { start_date, end_date } = req.body;
+  if (!start_date) return res.status(400).json({ success: false, message: 'กรุณาระบุวันที่-เวลาเริ่ม' });
+  if (end_date && new Date(end_date) < new Date(start_date)) {
+    return res.status(400).json({ success: false, message: 'วันที่-เวลาเสร็จ ต้องไม่ก่อนวันที่-เวลาเริ่ม' });
+  }
+  try {
+    await ensureTables(cfg);
+    const rows = await query(`SELECT * FROM bed_status_history WHERE id = $1`, [req.params.id], cfg);
+    if (!rows || rows.length === 0) return res.status(404).json({ success: false, message: 'ไม่พบประวัตินี้' });
+    await query(
+      `UPDATE bed_status_history SET start_date = $1, end_date = $2 WHERE id = $3`,
+      [start_date, end_date || null, req.params.id], cfg
+    );
+    // sync วันที่กลับไปที่ bedno เฉพาะกรณีที่แถวประวัตินี้ "เป็นแถวปัจจุบัน" ของเตียงนั้นจริง ๆ เท่านั้น
+    // (bed_status_type_id ยังตรงกับสถานะในประวัติ และ start_date เดิมตรงกับที่ bedno เก็บอยู่) กันไม่ให้แก้ประวัติเก่าที่ถูกแทนที่ไปแล้ว
+    // ไปทับวันที่ของรอบซ่อม/แยกโรคปัจจุบันที่เตียงใช้อยู่จริงโดยไม่ตั้งใจ
+    const h = rows[0];
+    const bedRows = await query(`SELECT bed_status_type_id, repair_start_date, isolation_start_date FROM bedno WHERE bedno = $1`, [h.bedno], cfg);
+    const bed = bedRows && bedRows[0];
+    if (bed && h.status_type_id === 4 && bed.bed_status_type_id === 4 &&
+        bed.repair_start_date && new Date(bed.repair_start_date).getTime() === new Date(h.start_date).getTime()) {
+      await query(`UPDATE bedno SET repair_start_date=$1, repair_end_date=$2 WHERE bedno=$3`, [start_date, end_date || null, h.bedno], cfg);
+    } else if (bed && h.status_type_id === 5 && bed.bed_status_type_id === 5 &&
+        bed.isolation_start_date && new Date(bed.isolation_start_date).getTime() === new Date(h.start_date).getTime()) {
+      await query(`UPDATE bedno SET isolation_start_date=$1, isolation_end_date=$2 WHERE bedno=$3`, [start_date, end_date || null, h.bedno], cfg);
+    }
+    req.io.emit('room_updated');
+    res.json({ success: true, message: 'แก้ไขประวัติเรียบร้อย' });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
   }

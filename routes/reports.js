@@ -266,6 +266,10 @@ router.get('/total-revenue', authCheck, async (req, res) => {
 // หมายเหตุ: ตอนเพิ่มคิวรอ มักยังไม่มี AN (คนไข้ยังไม่ได้รับไว้เป็นผู้ป่วยใน) และตอน "จัดห้องให้" จากคิว (confirm)
 // ก็ไม่เคยย้อนไปบันทึก AN กลับเข้า waiting_list เลย ทำให้ waiting_list.an มักเป็นค่าว่างตลอดแม้คนไข้ได้ห้องแล้วจริง —
 // จึง fallback ไปหา AN จาก HN เอง (เลือกการรับไว้ครั้งแรกที่เกิดขึ้นตั้งแต่วันที่เข้าคิวเป็นต้นไป) เมื่อ waiting_list.an ว่าง
+// เดิม JOIN กับประวัติย้ายเตียง (m) แบบ INNER JOIN ทำให้แสดงเฉพาะรายที่ "ได้ห้องแล้ว" เท่านั้น — คนไข้ที่ลงจองไว้แล้ว
+// Admit เข้าเตียงสามัญก่อน (มี AN แล้ว) แต่ยังไม่ถูกย้ายเข้าเตียงพิเศษจะหายไปจากรายงานทั้งที่ยังรออยู่จริง
+// จึงเปลี่ยนเป็น LEFT JOIN แล้วเติมสถานะ "ยังรออยู่"/"ได้ห้องแล้ว" ให้ฝั่ง frontend แยกแสดง พร้อม join ตาราง ipt (dchdate IS NULL)
+// เพื่อบอกว่าตอนนี้ยัง Admit อยู่ ward ไหน (เตียงสามัญ) ระหว่างรอย้าย — ตัดรายการที่ถูกยกเลิกคิวแล้ว (status='cancelled') ออก
 router.get('/waiting-duration', authCheck, async (req, res) => {
   const cfg = loadSettings();
   try {
@@ -276,8 +280,11 @@ router.get('/waiting-duration', authCheck, async (req, res) => {
     where += wardClause('w.ward', ward, params);
     const rows = await query(`
       SELECT COALESCE(NULLIF(wl.an, ''), ra.an) as an, wl.hn, wl.patient_name, wl.ward, wl.roomtype_name,
-             wl.request_date, m.first_move_at as got_room_at, m.bedno as room_number, w.name as room_ward_name,
-             EXTRACT(EPOCH FROM (m.first_move_at - wl.request_date)) as wait_seconds
+             wl.request_date, wl.check_in_date as planned_check_in_date,
+             m.first_move_at as got_room_at, m.bedno as room_number, w.name as room_ward_name,
+             cur.ward as current_ward_code, curw.name as current_ward_name,
+             (cur.an IS NOT NULL) as currently_admitted,
+             EXTRACT(EPOCH FROM (COALESCE(m.first_move_at, NOW()) - wl.request_date)) as wait_seconds
       FROM waiting_list wl
       LEFT JOIN LATERAL (
         SELECT i.an
@@ -286,7 +293,7 @@ router.get('/waiting-duration', authCheck, async (req, res) => {
         ORDER BY i.regdate ASC
         LIMIT 1
       ) ra ON wl.an IS NULL OR wl.an = ''
-      JOIN (
+      LEFT JOIN (
         SELECT i.an, MIN(i.movedate + i.movetime) as first_move_at,
                (ARRAY_AGG(i.nbedno ORDER BY i.movedate, i.movetime))[1] as bedno,
                (ARRAY_AGG(i.nroomno ORDER BY i.movedate, i.movetime))[1] as roomno
@@ -298,8 +305,107 @@ router.get('/waiting-duration', authCheck, async (req, res) => {
       ) m ON m.an = COALESCE(NULLIF(wl.an, ''), ra.an)
       LEFT JOIN roomno rn ON rn.roomno = m.roomno
       LEFT JOIN ward w ON w.ward = rn.ward
-      WHERE COALESCE(NULLIF(wl.an, ''), ra.an) IS NOT NULL ${where}
+      LEFT JOIN ipt cur ON cur.an = COALESCE(NULLIF(wl.an, ''), ra.an) AND cur.dchdate IS NULL
+      LEFT JOIN ward curw ON curw.ward = cur.ward
+      WHERE COALESCE(NULLIF(wl.an, ''), ra.an) IS NOT NULL
+        AND wl.status <> 'cancelled' ${where}
       ORDER BY wl.request_date DESC
+    `, params, cfg);
+    res.json({ success: true, rows });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 6b) สรุปยอดการจองรายวัน/เดือน — เทียบจำนวนที่จองในแต่ละวันกับจำนวนที่ได้ห้องแล้ว/ยังรออยู่ (อัตราได้ห้อง)
+// ใช้หลักการ resolve AN และตรวจ "ได้ห้องจริง" ชุดเดียวกับ /waiting-duration ด้านบน
+router.get('/daily-booking-rate', authCheck, async (req, res) => {
+  const cfg = loadSettings();
+  try {
+    await ensureTables(cfg);
+    const { from, to, ward } = req.query;
+    const params = [];
+    let where = dateRangeClause('request_date', from, to, params);
+    where += wardClause('ward_code', ward, params);
+    const groupedByDay = !!(from || to);
+    const groupExpr = groupedByDay ? `TO_CHAR(request_date, 'YYYY-MM-DD')` : `TO_CHAR(request_date, 'YYYY-MM')`;
+    const rows = await query(`
+      WITH base AS (
+        SELECT wl.id, wl.hn, wl.request_date,
+               COALESCE(NULLIF(wl.an, ''), ra.an) as an,
+               m.first_move_at as got_room_at, m.roomno as got_roomno
+        FROM waiting_list wl
+        LEFT JOIN LATERAL (
+          SELECT i.an FROM ipt i
+          WHERE i.hn = wl.hn AND i.regdate >= wl.request_date
+          ORDER BY i.regdate ASC LIMIT 1
+        ) ra ON wl.an IS NULL OR wl.an = ''
+        LEFT JOIN (
+          SELECT i.an, MIN(i.movedate + i.movetime) as first_move_at,
+                 (ARRAY_AGG(i.nroomno ORDER BY i.movedate, i.movetime))[1] as roomno
+          FROM iptbedmove i
+          JOIN bedno bn ON bn.bedno = i.nbedno
+          JOIN bedtype bt ON bt.bedtype = bn.bedtype
+          WHERE bt.hos_guid = 'Y'
+          GROUP BY i.an
+        ) m ON m.an = COALESCE(NULLIF(wl.an, ''), ra.an)
+        WHERE wl.status <> 'cancelled'
+      ),
+      based_ward AS (
+        SELECT b.*, w.ward as ward_code
+        FROM base b
+        LEFT JOIN roomno rn ON rn.roomno = b.got_roomno
+        LEFT JOIN ward w ON w.ward = rn.ward
+      )
+      SELECT ${groupExpr} as day,
+             COUNT(*) as total_requests,
+             COUNT(*) FILTER (WHERE got_room_at IS NOT NULL) as got_room_count,
+             COUNT(*) FILTER (WHERE got_room_at IS NULL) as still_waiting_count,
+             ROUND(100.0 * COUNT(*) FILTER (WHERE got_room_at IS NOT NULL) / NULLIF(COUNT(*),0), 1) as got_room_rate_pct
+      FROM based_ward
+      WHERE 1=1 ${where}
+      GROUP BY ${groupExpr}
+      ORDER BY day
+    `, params, cfg);
+    res.json({ success: true, rows, groupedByDay });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// 6c) สรุปประเภทห้องที่มีการใช้งานจริงมากที่สุด เรียงจากมากไปน้อย พร้อมราคาเฉลี่ย
+// อิงจากประวัติการย้ายเตียงจริง (iptbedmove) เข้าเตียงพิเศษ ไม่ใช่แค่ความต้องการที่กรอกไว้ตอนจอง (กันข้อมูลไม่สมบูรณ์จากฟิลด์ preference 2/3 ที่ผูกกับ id ของแอปเอง ไม่ใช่รหัส HIS)
+router.get('/roomtype-popularity', authCheck, async (req, res) => {
+  const cfg = loadSettings();
+  try {
+    const { from, to, ward } = req.query;
+    const params = [];
+    let where = dateRangeClause('move_at', from, to, params);
+    where += wardClause('ward_code', ward, params);
+    const rows = await query(`
+      WITH moves AS (
+        SELECT an, nbedno as bedno, nroomno as roomno, (movedate + movetime) as move_at
+        FROM iptbedmove
+        WHERE movedate IS NOT NULL AND nbedno IS NOT NULL AND nbedno <> ''
+      ),
+      stay_type AS (
+        SELECT m.an, m.move_at, rt.roomtype, rt.name as roomtype_name, w.ward as ward_code, nd.price as room_price
+        FROM moves m
+        JOIN bedno bn ON bn.bedno = m.bedno
+        JOIN bedtype bt ON bt.bedtype = bn.bedtype
+        JOIN roomno rn ON rn.roomno = m.roomno
+        JOIN roomtype rt ON rt.roomtype = rn.roomtype
+        LEFT JOIN ward w ON w.ward = rn.ward
+        LEFT JOIN nondrugitems nd ON nd.icode = bn.room_charge_icode
+        WHERE bt.hos_guid = 'Y' AND rt.hos_guid = 'Y'
+      )
+      SELECT roomtype, roomtype_name,
+             COUNT(*) as bookings_count,
+             ROUND(AVG(COALESCE(room_price,0))) as avg_price
+      FROM stay_type
+      WHERE 1=1 ${where}
+      GROUP BY roomtype, roomtype_name
+      ORDER BY bookings_count DESC
     `, params, cfg);
     res.json({ success: true, rows });
   } catch (err) {
